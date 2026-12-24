@@ -5,10 +5,10 @@ guarda fichas de setup. Não substitui Moldflow/Moldex3D nem a validação na m�
 
 ## Assinatura (nunca trocar a chave)
 
-O workflow lê a chave dos Secrets do repositório (Settings > Secrets and variables > Actions):
-`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. Guarde uma cópia em local seguro.
-Se a chave mudar, o app precisa ser desinstalado, e os cadastros e fichas são apagados.
-Sem os secrets, o build gera só um APK de debug e não publica Release.
+A chave está em `assinatura/assinatura.jks`, com alias e senhas em `assinatura/assinatura.properties`.
+Como o repositório é público, qualquer pessoa consegue lê-las: instale somente APKs baixados das Releases
+deste repositório. Se os Secrets `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS` e `KEY_PASSWORD`
+existirem, eles têm prioridade. Se a chave mudar, o app precisa ser desinstalado, e os cadastros e fichas são apagados.
 
 ## Versões e Releases
 
