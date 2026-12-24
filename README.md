@@ -1,45 +1,30 @@
-# Injeção: ponto de partida
+# Plastic Process Simulator: simulador de processos plásticos
 
-App Android que sugere uma configuração inicial para a injetora (temperaturas, secagem, dose, velocidade,
-pressões, tempos, força de fechamento) a partir de um banco de 50 materiais montado de datasheets públicos.
-O GitHub Actions monta e valida os dados, roda os testes do motor e gera o APK.
+App Android que estima a configuração inicial de uma injetora, simula tendências do processo (modelo 1D) e
+guarda fichas de setup. Não substitui Moldflow/Moldex3D nem a validação na máquina.
 
-> Ponto de partida, não simulação. Não substitui Moldflow/Moldex3D nem a validação na máquina. Veja "Limitações".
+## Assinatura (nunca trocar a chave)
 
-## Como usar no GitHub
+O workflow lê a chave dos Secrets do repositório (Settings > Secrets and variables > Actions):
+`KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD`. Guarde uma cópia em local seguro.
+Se a chave mudar, o app precisa ser desinstalado, e os cadastros e fichas são apagados.
+Sem os secrets, o build gera só um APK de debug e não publica Release.
 
-1. Crie um repositório vazio no GitHub (por exemplo `injecao-ponto-de-partida`) e envie esta pasta:
+## Versões e Releases
 
-   ```bash
-   git init -b main
-   git add -A
-   git commit -m "primeira versão"
-   git remote add origin https://github.com/SEU_USUARIO/injecao-ponto-de-partida.git
-   git push -u origin main
-   ```
+- `versionName`: primeiro item de `app/src/main/java/com/willian/injecao/update/Historico.kt`.
+- `versionCode`: minutos desde 1970, calculado no workflow (sempre cresce).
+- Cada envio para `main` publica a Release `v<versionName>-<versionCode>` com o `PlasticProcessSimulator.apk`.
+- O app lê a última Release em Mais > Update. O repositório precisa ser público.
+- O SHA-256 da assinatura aparece no resumo de cada execução do Actions.
 
-2. Abra a aba **Actions**. O workflow **Montar dados, testar e gerar APK** roda sozinho (leva alguns minutos).
-3. Ao terminar, abra a execução e baixe, em **Artifacts**:
-   - `apk-debug`: o APK para instalar no celular (permita "instalar apps de fontes desconhecidas").
-   - `banco-de-materiais`: `materiais.json` e `materiais.csv` atualizados.
-   - `relatorio-de-testes`: relatório dos testes (também sobe se algum falhar).
-4. Para publicar uma versão com o APK em **Releases**, crie uma tag:
+## Motor
 
-   ```bash
-   git tag v0.1 && git push origin v0.1
-   ```
-
-O APK é de **debug** (assinado com a chave de debug do Android). Serve para uso pessoal e testes. Para distribuir
-fora do seu círculo, será preciso configurar uma chave de assinatura de release.
-
-## O que o GitHub faz sozinho
-
-| Workflow | Quando roda | O que faz |
-|---|---|---|
-| `apk.yml` | push em `main`, pull request, tag `v*`, manual | Gera o JSON e o CSV, valida, gera a entidade Room, roda os testes do motor, monta o APK e publica os arquivos. Em tag `v*`, anexa à Release. |
-| `dados.yml` | mudança em `dados/montar_banco.py` ou `dados/gerar_entidade.py` | Regenera JSON, CSV e entidade, valida e commita o resultado no repositório. |
-
-Se a validação dos dados falhar, o build para antes de gerar o APK e o log diz qual material e qual campo.
+- Dado do datasheet tem prioridade; lacunas usam valores típicos por família (`Tipicos.kt`), marcados como TÍPICO.
+  Esses valores são de ordem de grandeza e não vêm de fabricante.
+- Viscosidade: lei de potência corrigida pela temperatura (Arrhenius), com camada congelada no enchimento.
+- Força de fechamento: considera um mínimo de pressão na cavidade por família.
+- Curvas: pressão x tempo de enchimento, pressão x temperatura, resfriamento x espessura, ciclo x molde.
 
 ## Acrescentar ou corrigir um material
 
@@ -82,10 +67,5 @@ Para rodar localmente (Python 3): `python dados/montar_banco.py && python dados/
 
 ## O que foi e o que não foi testado
 
-Testado fora do GitHub: o motor compila (Kotlin 2.0.21), os 14 testes passam (contra um stub de JUnit), os resultados batem
-com uma segunda implementação independente em Python nos 50 materiais, os scripts de dados são idempotentes e o YAML dos
-workflows é válido.
-
-**Não testado:** o build Gradle completo, o Room (KSP), o importador de JSON e as telas Compose nunca foram compilados nem
-executados. Os workflows ainda não rodaram. A primeira execução no GitHub pode falhar por detalhe de versão ou de código do app;
-nesse caso o log do passo `Testes do motor e APK` mostra o erro exato e ele costuma ser pequeno de corrigir.
+O motor compila e passa em 19 testes (Kotlin 2.0.21, com um substituto do JUnit). As telas, o Update, o PDF,
+o build Gradle e o workflow novo **não foram compilados nem executados**.

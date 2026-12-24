@@ -8,6 +8,8 @@ enum class Origem {
     CALCULADO,
     /** Regra prática ou valor padrão assumido. Precisa de calibração. */
     HEURISTICA,
+    /** Valor típico da família do polímero (literatura geral), usado só quando o datasheet não traz o dado. */
+    TIPICO,
     /** Não há dado para calcular. Nenhum valor foi inventado. */
     FALTANTE
 }
@@ -62,7 +64,9 @@ data class Material(
     val condutividadeFundidoWMK: Double? = null,
     val tExtracaoC: Double? = null,
     /** Expoente da lei de potência cadastrado pelo usuário (calibração por material). */
-    val expoentePotenciaUsuario: Double? = null
+    val expoentePotenciaUsuario: Double? = null,
+    /** Material com carga ou reforço (fibra, mineral, esferas). */
+    val carregado: Boolean = false
 )
 
 data class Maquina(
@@ -70,7 +74,11 @@ data class Maquina(
     /** Pressão máxima no plástico (não a hidráulica), em bar. */
     val pressaoMaxPlasticaBar: Double,
     val forcaFechamentoKn: Double,
-    val velocidadeMaxInjecaoMmS: Double? = null
+    val velocidadeMaxInjecaoMmS: Double? = null,
+    /** Volume máximo de dosagem, cm³. */
+    val capacidadeDoseCm3: Double? = null,
+    /** Capacidade de plastificação, g/s. */
+    val plastificacaoGs: Double? = null
 )
 
 data class Peca(
@@ -106,7 +114,11 @@ data class Calibracao(
     /** Fração do volume da cavidade cheia no ponto de comutação V/P. */
     val fracaoComutacao: Double = 0.98,
     /** Difusividade térmica de reserva, m²/s, quando faltam dados. */
-    val difusividadeReservaM2s: Double = 7.0e-8
+    val difusividadeReservaM2s: Double = 7.0e-8,
+    /** Preenche lacunas do datasheet com valores típicos da família, sempre marcados como TIPICO. */
+    val usarTipicos: Boolean = true,
+    /** Peso da camada congelada durante o enchimento (0 desliga). */
+    val fatorCongelamento: Double = 0.5
 )
 
 data class Resultado(
@@ -133,5 +145,12 @@ data class Resultado(
     val forcaFechamentoKn: Estimativa,
     val rotacaoRoscaRpm: Estimativa,
     val contrapressaoBar: Estimativa,
-    val avisos: List<String>
+    val avisos: List<String>,
+    val contracaoPct: Estimativa,
+    val relacaoFluxoEspessura: Estimativa,
+    val ocupacaoCilindroPct: Estimativa,
+    val tempoResidenciaMin: Estimativa,
+    val tempoPlastificacaoS: Estimativa,
+    val pecasPorHora: Estimativa,
+    val materialKgPorHora: Estimativa
 )

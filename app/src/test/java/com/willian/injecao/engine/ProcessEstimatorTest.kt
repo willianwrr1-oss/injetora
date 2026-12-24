@@ -26,9 +26,11 @@ class ProcessEstimatorTest {
     private val peca = Peca(volumeCm3 = 10.0, areaProjetadaCm2 = 20.0, espessuraMm = 2.0, comprimentoFluxoMm = 100.0)
     private val maquina = Maquina(diametroRoscaMm = 30.0, pressaoMaxPlasticaBar = 1500.0, forcaFechamentoKn = 500.0)
 
+    private val estrita = Calibracao(usarTipicos = false, fatorCongelamento = 0.0)
+
     @Test
     fun celcon_valoresDeReferencia() {
-        val r = ProcessEstimator.estimar(celcon, peca, maquina)
+        val r = ProcessEstimator.estimar(celcon, peca, maquina, estrita)
         assertEquals(185.0, r.temperaturaFundido.valor!!, 1e-9)
         assertEquals(100.0, r.temperaturaMolde.valor!!, 1e-9)
         assertEquals(0.3, r.tempoEnchimentoS.valor!!, 1e-9)
@@ -45,7 +47,7 @@ class ProcessEstimatorTest {
 
     @Test
     fun origemDosValores_ficaExplicita() {
-        val r = ProcessEstimator.estimar(celcon, peca, maquina)
+        val r = ProcessEstimator.estimar(celcon, peca, maquina, estrita)
         assertEquals(Origem.CALCULADO, r.temperaturaFundido.origem) // ponto médio da faixa
         assertEquals(Origem.BANCO, r.contrapressaoBar.origem)
         assertEquals(Origem.HEURISTICA, r.pressaoRecalqueBar.origem)
@@ -57,7 +59,7 @@ class ProcessEstimatorTest {
     @Test
     fun semMvr_pressaoFicaFaltante_eNaoInventaValor() {
         val m = celcon.copy(mvrCm3_10min = null, mfrG10min = null)
-        val r = ProcessEstimator.estimar(m, peca, maquina)
+        val r = ProcessEstimator.estimar(m, peca, maquina, estrita)
         assertNull(r.pressaoEnchimentoBar.valor)
         assertEquals(Origem.FALTANTE, r.pressaoEnchimentoBar.origem)
         assertNull(r.forcaFechamentoKn.valor)
@@ -67,13 +69,13 @@ class ProcessEstimatorTest {
     @Test
     fun semCondicaoDoMvr_pressaoFicaFaltante() {
         val m = celcon.copy(mvrCondicao = "230°C (carga não exibida na fonte)")
-        assertNull(ProcessEstimator.estimar(m, peca, maquina).pressaoEnchimentoBar.valor)
+        assertNull(ProcessEstimator.estimar(m, peca, maquina, estrita).pressaoEnchimentoBar.valor)
     }
 
     @Test
     fun semTemperaturaDeExtracaoNemHdt_resfriamentoFicaFaltante() {
         val m = celcon.copy(tExtracaoC = null, hdt18MpaC = null)
-        val r = ProcessEstimator.estimar(m, peca, maquina)
+        val r = ProcessEstimator.estimar(m, peca, maquina, estrita)
         assertNull(r.tempoResfriamentoS.valor)
         assertNull(r.tempoCicloS.valor)
         // o resto do cálculo não depende disso
@@ -94,24 +96,24 @@ class ProcessEstimatorTest {
 
     @Test
     fun fatorPressao_escalaLinearmenteAPressao() {
-        val base = ProcessEstimator.estimar(celcon, peca, maquina).pressaoEnchimentoBar.valor!!
-        val dobro = ProcessEstimator.estimar(celcon, peca, maquina, Calibracao(fatorPressao = 2.0)).pressaoEnchimentoBar.valor!!
+        val base = ProcessEstimator.estimar(celcon, peca, maquina, estrita).pressaoEnchimentoBar.valor!!
+        val dobro = ProcessEstimator.estimar(celcon, peca, maquina, estrita.copy(fatorPressao = 2.0)).pressaoEnchimentoBar.valor!!
         assertEquals(2.0 * base, dobro, 1e-6)
     }
 
     @Test
     fun calibracaoPorMedicao_reproduzAMedicao() {
         val medido = 220.0
-        val fator = ProcessEstimator.fatorPressaoPorMedicao(celcon, peca, maquina, Calibracao(), medido)!!
-        val recalculado = ProcessEstimator.estimar(celcon, peca, maquina, Calibracao(fatorPressao = fator))
+        val fator = ProcessEstimator.fatorPressaoPorMedicao(celcon, peca, maquina, estrita, medido)!!
+        val recalculado = ProcessEstimator.estimar(celcon, peca, maquina, estrita.copy(fatorPressao = fator))
             .pressaoEnchimentoBar.valor!!
         assertEquals(medido, recalculado, 1e-6)
     }
 
     @Test
     fun fatorTempoEnchimento_maiorDeixaOEnchimentoMaisLentoEBaixaAPressao() {
-        val normal = ProcessEstimator.estimar(celcon, peca, maquina)
-        val lento = ProcessEstimator.estimar(celcon, peca, maquina, Calibracao(fatorTempoEnchimento = 2.0))
+        val normal = ProcessEstimator.estimar(celcon, peca, maquina, estrita)
+        val lento = ProcessEstimator.estimar(celcon, peca, maquina, estrita.copy(fatorTempoEnchimento = 2.0))
         assertEquals(2.0 * normal.tempoEnchimentoS.valor!!, lento.tempoEnchimentoS.valor!!, 1e-9)
         assertTrue(lento.pressaoEnchimentoBar.valor!! < normal.pressaoEnchimentoBar.valor!!)
     }
@@ -119,14 +121,14 @@ class ProcessEstimatorTest {
     @Test
     fun avisos_pressaoAcimaDoLimiteDaMaquina() {
         val fraca = maquina.copy(pressaoMaxPlasticaBar = 100.0)
-        val r = ProcessEstimator.estimar(celcon, peca, fraca)
+        val r = ProcessEstimator.estimar(celcon, peca, fraca, estrita)
         assertTrue(r.avisos.any { it.contains("acima do limite da máquina") })
     }
 
     @Test
     fun avisos_forcaAcimaDaMaquina() {
         val pequena = maquina.copy(forcaFechamentoKn = 10.0)
-        val r = ProcessEstimator.estimar(celcon, peca, pequena)
+        val r = ProcessEstimator.estimar(celcon, peca, pequena, estrita)
         assertTrue(r.avisos.any { it.contains("Força de fechamento") })
     }
 
@@ -144,7 +146,7 @@ class ProcessEstimatorTest {
     @Test
     fun mfrSemDensidadeDoFundido_usaSolidaEAvisa() {
         val m = celcon.copy(mvrCm3_10min = null, mfrG10min = 9.0, densidadeFundidoGCm3 = null)
-        val r = ProcessEstimator.estimar(m, peca, maquina)
+        val r = ProcessEstimator.estimar(m, peca, maquina, estrita)
         assertNotNull(r.pressaoEnchimentoBar.valor)
         assertTrue(r.avisos.any { it.contains("densidade sólida") })
     }
@@ -152,8 +154,47 @@ class ProcessEstimatorTest {
     @Test
     fun resfriamento_temperaturaDeExtracaoForaDaFaixa_naoCalcula() {
         val m = celcon.copy(tExtracaoC = 300.0) // acima do fundido
-        val r = ProcessEstimator.estimar(m, peca, maquina)
+        val r = ProcessEstimator.estimar(m, peca, maquina, estrita)
         assertNull(r.tempoResfriamentoS.valor)
         assertTrue(r.avisos.any { it.contains("Resfriamento não calculado") })
+    }
+
+    @Test
+    fun tipicos_preenchemLacunaEFicamMarcados() {
+        val vazio = Material(id = "x", familia = "PP", grade = "sem datasheet")
+        val r = ProcessEstimator.estimar(vazio, peca, maquina)
+        assertEquals(Origem.TIPICO, r.pressaoEnchimentoBar.origem)
+        assertEquals(Origem.TIPICO, r.temperaturaFundido.origem)
+        assertNotNull(r.forcaFechamentoKn.valor)
+        assertNotNull(r.tempoCicloS.valor)
+    }
+
+    @Test
+    fun familiaDesconhecida_continuaFaltante() {
+        val vazio = Material(id = "x", familia = "XYZ", grade = "?")
+        assertNull(ProcessEstimator.estimar(vazio, peca, maquina).pressaoEnchimentoBar.valor)
+    }
+
+    @Test
+    fun fundidoMaisQuente_baixaAPressao() {
+        val frio = ProcessEstimator.estimar(celcon.copy(tFundidoRecC = 180.0), peca, maquina).pressaoEnchimentoBar.valor!!
+        val quente = ProcessEstimator.estimar(celcon.copy(tFundidoRecC = 210.0), peca, maquina).pressaoEnchimentoBar.valor!!
+        assertTrue(quente < frio)
+    }
+
+    @Test
+    fun capacidadeEPlastificacao_geramOcupacaoEResidencia() {
+        val r = ProcessEstimator.estimar(celcon, peca, maquina.copy(capacidadeDoseCm3 = 100.0, plastificacaoGs = 10.0))
+        assertEquals(10.0, r.ocupacaoCilindroPct.valor!!, 1e-9)
+        assertNotNull(r.tempoResidenciaMin.valor)
+        assertEquals(1.41, r.tempoPlastificacaoS.valor!!, 1e-9)
+        assertTrue(r.avisos.any { it.contains("da capacidade") })
+    }
+
+    @Test
+    fun simulacao_geraCurvas() {
+        val c = Simulacao.curvas(celcon, peca, maquina, Calibracao())
+        assertEquals(4, c.size)
+        assertEquals(100.0 / (1.0 - 0.02), Simulacao.dimensaoCavidade(100.0, 2.0), 1e-9)
     }
 }

@@ -1,9 +1,12 @@
 package com.willian.injecao.engine
 
 import kotlin.math.PI
+import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.sqrt
 
 /**
  * Estimador de ponto de partida para o processo de injeção.
@@ -12,7 +15,8 @@ import kotlin.math.pow
  * Não substitui simulação (Moldflow, Moldex3D) nem validação na máquina.
  *
  * Regras do motor:
- *  - Nada é inventado: sem dado, o campo sai como Origem.FALTANTE.
+ *  - Dado do datasheet sempre tem prioridade. Lacunas só são preenchidas com valores típicos
+ *    da família quando Calibracao.usarTipicos está ligado, e saem marcadas como TIPICO.
  *  - Cada valor diz de onde veio (BANCO, CALCULADO, HEURISTICA, FALTANTE).
  *  - A viscosidade vem de uma estimativa de lei de potência a partir do MVR/MFR do
  *    datasheet. Isso é uma ordem de grandeza (um ponto em baixa taxa de cisalhamento
@@ -94,6 +98,10 @@ object ProcessEstimator {
         else -> Estimativa.faltante(unidade, "$nome não consta no datasheet cadastrado")
     }
 
+    /** Fator de Arrhenius: quanto a viscosidade muda ao sair de tRefC e ir para tC. */
+    internal fun fatorTemperatura(energiaKJ: Double, tC: Double, tRefC: Double): Double =
+        exp(energiaKJ * 1000.0 / 8.314 * (1.0 / (tC + 273.15) - 1.0 / (tRefC + 273.15)))
+
     /** Tempo para o centro de uma placa de espessura h chegar à temperatura de extração. */
     internal fun tempoResfriamentoS(
         espessuraMm: Double, tFundidoC: Double, tMoldeC: Double, tExtracaoC: Double, difusividadeM2s: Double
@@ -132,8 +140,12 @@ object ProcessEstimator {
         val avisos = mutableListOf<String>()
 
         // ---------- temperaturas e secagem (dados do banco) ----------
-        val tFundido = faixa(m.tFundidoRecC, m.tFundidoMinC, m.tFundidoMaxC, "°C", "Temperatura do fundido")
-        val tMolde = faixa(m.tMoldeRecC, m.tMoldeMinC, m.tMoldeMaxC, "°C", "Temperatura do molde")
+        val tip = if (cal.usarTipicos) Tipicos.de(m.familia) else null
+        fun tipico(e: Estimativa, v: Double?): Estimativa =
+            if (e.valor == null && v != null) Estimativa(v, e.unidade, Origem.TIPICO, "valor típico da família ${m.familia}: conferir no datasheet")
+            else e
+        val tFundido = tipico(faixa(m.tFundidoRecC, m.tFundidoMinC, m.tFundidoMaxC, "°C", "Temperatura do fundido"), tip?.tFundidoC)
+        val tMolde = tipico(faixa(m.tMoldeRecC, m.tMoldeMinC, m.tMoldeMaxC, "°C", "Temperatura do molde"), tip?.tMoldeC)
 
         fun zona(min: Double?, max: Double?, nome: String, desvio: Double): Estimativa {
             if (min != null || max != null) return faixaSimples(min, max, "°C", nome)
@@ -158,9 +170,12 @@ object ProcessEstimator {
         val posDose = cursoMm + cal.almofadaMm
         val posCom = cal.almofadaMm + (1.0 - cal.fracaoComutacao) * cursoMm
 
-        val massa = if (m.densidadeGCm3 != null)
-            Estimativa(vShot * m.densidadeGCm3, "g", Origem.CALCULADO, "volume x densidade sólida (peças + canais)")
-        else Estimativa.faltante("g", "densidade não consta no datasheet")
+        val densidade = m.densidadeGCm3 ?: tip?.densidadeSolida
+        val massa = when {
+            m.densidadeGCm3 != null -> Estimativa(vShot * m.densidadeGCm3, "g", Origem.CALCULADO, "volume x densidade sólida (peças + canais)")
+            densidade != null -> Estimativa(vShot * densidade, "g", Origem.TIPICO, "densidade típica da família")
+            else -> Estimativa.faltante("g", "densidade não consta no datasheet")
+        }
 
         if (cursoMm > 3.0 * maq.diametroRoscaMm)
             avisos += "Curso de dosagem de %.0f mm passa de 3xD (%.0f mm): confira a capacidade da injetora.".format(cursoMm, 3.0 * maq.diametroRoscaMm)
@@ -168,7 +183,7 @@ object ProcessEstimator {
             avisos += "Curso de dosagem de %.0f mm é menor que 1xD: dose pequena para esta rosca, risco de variação de peso e de degradação por tempo de residência.".format(cursoMm)
 
         // ---------- enchimento: velocidade, pressão (lei de potência) ----------
-        val n = m.expoentePotenciaUsuario ?: cal.expoentePotencia
+        val n = m.expoentePotenciaUsuario ?: tip?.n ?: cal.expoentePotencia
         val gammaEfetiva = cal.taxaCisalhamentoAlvo / cal.fatorTempoEnchimento
         val vFrenteMmS = gammaEfetiva * p.espessuraMm / 6.0
         val tEnch = p.comprimentoFluxoMm / vFrenteMmS
@@ -183,19 +198,48 @@ object ProcessEstimator {
         if (maq.velocidadeMaxInjecaoMmS != null && vInj > maq.velocidadeMaxInjecaoMmS)
             avisos += "Velocidade de injeção calculada (%.0f mm/s) acima do máximo da máquina (%.0f mm/s): o enchimento será mais lento que o alvo.".format(vInj, maq.velocidadeMaxInjecaoMmS)
 
-        val reo = reologiaPorMvr(m, n, avisos)
+        // difusividade térmica: datasheet, depois típica, depois reserva
+        val alfaDatasheet = if (m.condutividadeFundidoWMK != null && m.densidadeFundidoGCm3 != null && m.calorEspecificoFundidoJKgC != null)
+            m.condutividadeFundidoWMK / (m.densidadeFundidoGCm3 * 1000.0 * m.calorEspecificoFundidoJKgC) else null
+        val alfa = alfaDatasheet ?: tip?.difusividade ?: cal.difusividadeReservaM2s
+
+        // camada congelada reduz o canal: enchimento lento fica mais difícil
+        val camada = cal.fatorCongelamento * sqrt(alfa * tEnch) * 1000.0
+        val hEfetiva = max(p.espessuraMm - 2.0 * camada, 0.3 * p.espessuraMm)
+        if (p.espessuraMm - 2.0 * camada < 0.5 * p.espessuraMm)
+            avisos += "Camada congelada ocupa mais da metade da parede durante o enchimento: risco de peça incompleta. Encha mais rápido ou aumente a espessura."
+
+        val tf = tFundido.valor
+        val reoBanco = reologiaPorMvr(m, n, avisos)
+        val reoTipica = tip?.let {
+            val eta = it.viscosidade1000 * (if (m.carregado) 1.25 else 1.0)
+            Reologia(eta * 1000.0.pow(1.0 - n), n, eta, 1000.0)
+        }
+        val reo = reoBanco ?: reoTipica
+        val tRef = if (reoBanco != null) lerCondicaoMvr(m.mvrCondicao)!!.temperaturaC else tip?.tFundidoC
+        val energia = tip?.energiaAtivacaoKJ
+
         var pFillBar: Double? = null
         val pressaoEnchimento: Estimativa
         if (reo != null) {
-            val gammaVerd = (2.0 * n + 1.0) / (3.0 * n) * gammaEfetiva
-            val tau = reo.kPaSn * gammaVerd.pow(n)
-            val dpPa = 2.0 * tau * p.comprimentoFluxoMm / p.espessuraMm
+            val aT = if (tf != null && tRef != null && energia != null) fatorTemperatura(energia, tf, tRef) else 1.0
+            val k = reo.kPaSn * aT.pow(n)
+            val gammaVerd = (2.0 * n + 1.0) / (3.0 * n) * (6.0 * vFrenteMmS / hEfetiva)
+            val tau = k * gammaVerd.pow(n)
+            val dpPa = 2.0 * tau * p.comprimentoFluxoMm / hEfetiva
             pFillBar = dpPa / 1.0e5 * cal.fatorPerdasAlimentacao * cal.fatorPressao
             pressaoEnchimento = Estimativa(
-                pFillBar, "bar", Origem.CALCULADO,
-                "lei de potência com n=%.2f assumido, K a partir do MVR; sem correção de temperatura. Ordem de grandeza, erro de ±30%% ou mais.".format(n)
+                pFillBar, "bar", if (reoBanco != null) Origem.CALCULADO else Origem.TIPICO,
+                (if (reoBanco != null) "K a partir do MVR" else "viscosidade típica da família") +
+                    ", n=%.2f, corrigida para a temperatura do fundido. Ordem de grandeza, erro de ±30%% ou mais.".format(n)
             )
             avisos += "Pressão estimada com n=%.2f (suposição, não é medido). Calibre com o estudo de viscosidade na máquina.".format(n)
+            if (reoBanco != null && reoTipica != null) {
+                val doBanco = reoBanco.kPaSn * 1000.0.pow(n - 1.0) * (if (tRef != null && tip != null) fatorTemperatura(tip.energiaAtivacaoKJ, tip.tFundidoC, tRef).pow(n) else 1.0)
+                val razao = doBanco / reoTipica.etaRefPaS
+                if (razao > 2.5 || razao < 0.4)
+                    avisos += "A viscosidade vinda do MVR difere muito da típica da família: trate a pressão com cautela e calibre na máquina."
+            }
             if (pFillBar > maq.pressaoMaxPlasticaBar)
                 avisos += "Pressão de enchimento estimada (%.0f bar) acima do limite da máquina (%.0f bar).".format(pFillBar, maq.pressaoMaxPlasticaBar)
             else if (pFillBar > 0.8 * maq.pressaoMaxPlasticaBar)
@@ -213,30 +257,28 @@ object ProcessEstimator {
         else Estimativa.faltante("bar", "depende da pressão de enchimento")
 
         val forca = if (pFillBar != null && pHoldBar != null) {
-            val pCav = max(pHoldBar, 0.5 * pFillBar)
+            val pCav = max(max(pHoldBar, 0.5 * pFillBar), tip?.pressaoCavidadeBar ?: 0.0)
             val kn = p.areaProjetadaCm2 * p.cavidades * pCav / 100.0 * 1.1
             if (kn > maq.forcaFechamentoKn)
                 avisos += "Força de fechamento estimada (%.0f kN) acima da máquina (%.0f kN).".format(kn, maq.forcaFechamentoKn)
-            Estimativa(kn, "kN", Origem.HEURISTICA, "área projetada x pressão média na cavidade x 1,1; pressão média = maior entre recalque e 50% do enchimento")
+            Estimativa(kn, "kN", Origem.HEURISTICA, "área projetada x pressão média na cavidade x 1,1; pressão média = maior entre recalque, 50% do enchimento e o mínimo típico da família")
         } else Estimativa.faltante("kN", "depende da pressão de enchimento")
 
         // ---------- resfriamento, selagem do ponto de injeção, ciclo ----------
-        val alfa: Double
-        val notaAlfa: String
-        if (m.condutividadeFundidoWMK != null && m.densidadeFundidoGCm3 != null && m.calorEspecificoFundidoJKgC != null) {
-            alfa = m.condutividadeFundidoWMK / (m.densidadeFundidoGCm3 * 1000.0 * m.calorEspecificoFundidoJKgC)
-            notaAlfa = "difusividade k/(rho cp) com dados do datasheet"
-        } else {
-            alfa = cal.difusividadeReservaM2s
-            notaAlfa = "difusividade genérica de %.1e m²/s (faltam k, rho ou cp do fundido)".format(cal.difusividadeReservaM2s)
+        val notaAlfa = when {
+            alfaDatasheet != null -> "difusividade k/(rho cp) com dados do datasheet"
+            tip != null -> "difusividade típica da família"
+            else -> "difusividade genérica de %.1e m²/s".format(cal.difusividadeReservaM2s)
         }
-        val tExt = m.tExtracaoC ?: m.hdt18MpaC
-        val notaExt = if (m.tExtracaoC != null) "temperatura de extração do datasheet"
-        else "HDT a 1,8 MPa usada como substituta da temperatura de extração: conferir"
+        val tExt = m.tExtracaoC ?: m.hdt18MpaC ?: tip?.tExtracaoC
+        val notaExt = when {
+            m.tExtracaoC != null -> "temperatura de extração do datasheet"
+            m.hdt18MpaC != null -> "HDT a 1,8 MPa usada como substituta da temperatura de extração: conferir"
+            else -> "temperatura de extração típica da família: conferir"
+        }
 
         var tCool: Double? = null
         var tSeal: Double? = null
-        val tf = tFundido.valor
         val tm = tMolde.valor
         if (tf != null && tm != null && tExt != null) {
             tCool = tempoResfriamentoS(p.espessuraMm, tf, tm, tExt, alfa)
@@ -244,7 +286,11 @@ object ProcessEstimator {
             tSeal = tempoResfriamentoS(hGate, tf, tm, tExt, alfa)
             if (tCool == null) avisos += "Resfriamento não calculado: a temperatura de extração (%.0f °C) precisa estar entre a do molde (%.0f °C) e a do fundido (%.0f °C).".format(tExt, tm, tf)
         }
-        val origemCool = if (m.condutividadeFundidoWMK != null && m.tExtracaoC != null) Origem.CALCULADO else Origem.HEURISTICA
+        val origemCool = when {
+            alfaDatasheet != null && m.tExtracaoC != null -> Origem.CALCULADO
+            tip != null && alfaDatasheet == null -> Origem.TIPICO
+            else -> Origem.HEURISTICA
+        }
 
         val resfriamento = if (tCool != null)
             Estimativa(tCool, "s", origemCool, "placa plana, centro até a extração; $notaAlfa; $notaExt")
@@ -269,6 +315,49 @@ object ProcessEstimator {
             Estimativa(m.contraPressaoMaxMpa * 10.0, "bar", Origem.BANCO, "máximo recomendado no datasheet; começar abaixo disso")
         else Estimativa.faltante("bar", "contrapressão não consta no datasheet")
 
+        // ---------- contração, fluxo, capacidade e produção ----------
+        val contracao = when {
+            m.contracaoParalelaPct != null && m.contracaoNormalPct != null ->
+                Estimativa((m.contracaoParalelaPct + m.contracaoNormalPct) / 2.0, "%", Origem.CALCULADO, "média entre paralela e normal ao fluxo")
+            m.contracaoParalelaPct != null -> Estimativa(m.contracaoParalelaPct, "%", Origem.BANCO, "paralela ao fluxo")
+            tip != null -> Estimativa(tip.contracaoPct * (if (m.carregado) 0.4 else 1.0), "%", Origem.TIPICO, "contração típica da família")
+            else -> Estimativa.faltante("%", "contração não consta no datasheet")
+        }
+
+        val lt = p.comprimentoFluxoMm / p.espessuraMm
+        val relacao = Estimativa(lt, "", Origem.CALCULADO, "comprimento de fluxo / espessura")
+        if (tip != null && lt > tip.fluxoEspessuraMax)
+            avisos += "Relação fluxo/espessura de %.0f passa do usual para %s (cerca de %.0f): considere mais pontos de injeção.".format(lt, m.familia, tip.fluxoEspessuraMax)
+
+        val ocupacao = maq.capacidadeDoseCm3?.let { cap ->
+            val pct = 100.0 * vShot / cap
+            if (pct > 80.0) avisos += "A dose usa %.0f%% da capacidade da unidade de injeção (ideal entre 20%% e 80%%).".format(pct)
+            if (pct < 20.0) avisos += "A dose usa só %.0f%% da capacidade: material fica tempo demais no cilindro.".format(pct)
+            Estimativa(pct, "%", Origem.CALCULADO, "dose / capacidade da máquina")
+        } ?: Estimativa.faltante("%", "informe a capacidade de dosagem da máquina")
+
+        val tPlast = if (maq.plastificacaoGs != null && massa.valor != null) massa.valor / maq.plastificacaoGs else null
+        val plast = tPlast?.let { Estimativa(it, "s", Origem.CALCULADO, "massa da dose / capacidade de plastificação") }
+            ?: Estimativa.faltante("s", "informe a plastificação da máquina (g/s)")
+        val cicloS = ciclo.valor
+        if (tPlast != null && tCool != null && tPlast > tCool)
+            avisos += "A dosagem (%.1f s) é mais longa que o resfriamento (%.1f s): ela passa a mandar no ciclo.".format(tPlast, tCool)
+        val cicloReal = cicloS?.let { it + max(0.0, (tPlast ?: 0.0) - max(tCool ?: 0.0, tSeal ?: 0.0)) }
+        val cicloFinal = if (cicloReal != null) ciclo.copy(valor = cicloReal) else ciclo
+
+        val residencia = if (maq.capacidadeDoseCm3 != null && cicloReal != null) {
+            // o cilindro retém cerca de 2 vezes a capacidade de dosagem
+            val min = 2.0 * maq.capacidadeDoseCm3 / vShot * cicloReal / 60.0
+            if (min > 8.0) avisos += "Tempo de residência perto de %.0f min: risco de degradação, principalmente em material sensível.".format(min)
+            Estimativa(min, "min", Origem.HEURISTICA, "volume retido estimado em 2x a capacidade")
+        } else Estimativa.faltante("min", "depende da capacidade da máquina e do ciclo")
+
+        val pecas = cicloReal?.let { Estimativa(3600.0 / it * p.cavidades, "pç/h", Origem.HEURISTICA, "sem paradas nem refugo") }
+            ?: Estimativa.faltante("pç/h", "depende do ciclo")
+        val kgh = if (cicloReal != null && massa.valor != null)
+            Estimativa(3600.0 / cicloReal * massa.valor / 1000.0, "kg/h", Origem.HEURISTICA, "inclui canais frios")
+        else Estimativa.faltante("kg/h", "depende do ciclo e da massa")
+
         return Resultado(
             temperaturaFundido = tFundido,
             temperaturaMolde = tMolde,
@@ -284,11 +373,18 @@ object ProcessEstimator {
             pressaoRecalqueBar = pressaoRecalque,
             tempoRecalqueS = recalqueTempo,
             tempoResfriamentoS = resfriamento,
-            tempoCicloS = ciclo,
+            tempoCicloS = cicloFinal,
             forcaFechamentoKn = forca,
             rotacaoRoscaRpm = rotacao,
             contrapressaoBar = contra,
-            avisos = avisos
+            avisos = avisos,
+            contracaoPct = contracao,
+            relacaoFluxoEspessura = relacao,
+            ocupacaoCilindroPct = ocupacao,
+            tempoResidenciaMin = residencia,
+            tempoPlastificacaoS = plast,
+            pecasPorHora = pecas,
+            materialKgPorHora = kgh
         )
     }
 }
