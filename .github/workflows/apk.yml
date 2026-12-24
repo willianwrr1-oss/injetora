@@ -47,6 +47,9 @@ jobs:
       - name: Versão e chave de assinatura
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          SEGREDO_SENHA: ${{ secrets.KEYSTORE_PASSWORD }}
+          SEGREDO_ALIAS: ${{ secrets.KEY_ALIAS }}
+          SEGREDO_SENHA_CHAVE: ${{ secrets.KEY_PASSWORD }}
         run: |
           python - <<'PY' >> "$GITHUB_ENV"
           import re, time, pathlib
@@ -59,17 +62,22 @@ jobs:
           print(f"VERSION_CODE={codigo}")
           PY
           if [ -n "$KEYSTORE_BASE64" ]; then
+            # Secrets do repositório têm prioridade
             echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/assinatura.jks"
-            echo "KEYSTORE_FILE=$RUNNER_TEMP/assinatura.jks" >> "$GITHUB_ENV"
+            {
+              echo "KEYSTORE_FILE=$RUNNER_TEMP/assinatura.jks"
+              echo "KEYSTORE_PASSWORD=$SEGREDO_SENHA"
+              echo "KEY_ALIAS=$SEGREDO_ALIAS"
+              echo "KEY_PASSWORD=$SEGREDO_SENHA_CHAVE"
+            } >> "$GITHUB_ENV"
+          elif [ -f assinatura/assinatura.jks ] && [ -f assinatura/assinatura.properties ]; then
+            echo "KEYSTORE_FILE=$GITHUB_WORKSPACE/assinatura/assinatura.jks" >> "$GITHUB_ENV"
+            tr -d '\r' < assinatura/assinatura.properties | grep -E '^(KEYSTORE_PASSWORD|KEY_ALIAS|KEY_PASSWORD)=' >> "$GITHUB_ENV"
           else
-            echo "::warning::Sem o secret KEYSTORE_BASE64: gera só APK de debug e NÃO publica Release."
+            echo "::warning::Sem chave de assinatura: gera só APK de debug e NÃO publica Release."
           fi
 
       - name: Testes do motor e APK
-        env:
-          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           alvo=assembleDebug
